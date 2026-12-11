@@ -10,6 +10,6 @@ Package Python para carregar e analisar o catálogo de filmes e séries da Netfl
 ```python
 from netflix_catalog import setup_logging, load_catalog
 setup_logging("logs/netflix.log")
-catalog = load_catalog("data/titles.csv")
-print(len(catalog["titles"]), "títulos carregados")
+catalog = load_catalog("data/titles.csv", "data/credits.csv")
+print(len(catalog["titles"]), "títulos e", len(catalog["people"]), "pessoas carregados")
 ```

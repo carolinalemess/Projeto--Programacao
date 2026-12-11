@@ -4,6 +4,10 @@ Estrutura devolvida por :func:`load_catalog` (um dicionário)::
 
     catalog = {
         "titles":  {title_id: registo_do_titulo, ...},          # dict -> acesso O(1) por id
+        "credits": {title_id: [(person_id, name, character, role), ...]},
+        "people":  {person_id: {"name": str,
+                                "roles": set(),               # {"ACTOR", "DIRECTOR"}
+                                "titles": set()}},            # ids dos títulos
         "stats":   {...contadores da leitura...},
     }
 
@@ -25,6 +29,7 @@ TITLES_COLUMNS = (
     "runtime", "genres", "production_countries", "seasons", "imdb_id",
     "imdb_score", "imdb_votes", "tmdb_popularity", "tmdb_score",
 )
+CREDITS_COLUMNS = ("person_id", "id", "name", "character", "role")
 
 # Número máximo de avisos individuais escritos no log por ficheiro
 # (o total de linhas rejeitadas é sempre registado no fim).
@@ -162,6 +167,54 @@ def load_titles(path):
     return titles, stats
 
 
+def load_credits(path, titles):
+    """Lê o credits.csv.
+
+    Devolve (credits_por_titulo, pessoas, estatísticas). Os créditos de
+    títulos que não existem em ``titles`` são contados como "órfãos" e
+    ignorados, para garantir a consistência entre os dois ficheiros.
+    """
+    credits = {}
+    people = {}
+    seen = set()  # (person_id, title_id, role) para detetar repetições
+    stats = {"rows": 0, "loaded": 0, "skipped": 0, "orphans": 0, "duplicates": 0}
+    handle, reader = _open_csv(path, CREDITS_COLUMNS)
+    with handle:
+        for line_number, row in enumerate(reader, start=2):
+            stats["rows"] += 1
+            person_id = (row.get("person_id") or "").strip()
+            title_id = (row.get("id") or "").strip()
+            name = (row.get("name") or "").strip()
+            role = (row.get("role") or "").strip().upper()
+            character = to_optional_str(row.get("character"))
+
+            if not person_id or not title_id or not name or role not in ("ACTOR", "DIRECTOR"):
+                stats["skipped"] += 1
+                if stats["skipped"] <= MAX_ROW_WARNINGS:
+                    logger.warning("credits.csv linha %d ignorada: dados incompletos", line_number)
+                continue
+            if title_id not in titles:
+                stats["orphans"] += 1
+                continue
+            key = (person_id, title_id, role)
+            if key in seen:
+                stats["duplicates"] += 1
+                continue
+            seen.add(key)
+
+            credits.setdefault(title_id, []).append((person_id, name, character, role))
+            person = people.setdefault(person_id, {"name": name, "roles": set(), "titles": set()})
+            person["roles"].add(role)
+            person["titles"].add(title_id)
+            stats["loaded"] += 1
+
+    logger.info("credits.csv: %d linhas lidas, %d créditos carregados, %d ignorados, "
+                "%d órfãos, %d repetidos, %d pessoas distintas",
+                stats["rows"], stats["loaded"], stats["skipped"], stats["orphans"],
+                stats["duplicates"], len(people))
+    return credits, people, stats
+
+
 def load_catalog(titles_path="data/titles.csv", credits_path="data/credits.csv"):
     """Carrega os dois ficheiros e devolve o dicionário ``catalog``.
 
@@ -169,12 +222,14 @@ def load_catalog(titles_path="data/titles.csv", credits_path="data/credits.csv")
         FileNotFoundError: se algum dos ficheiros não existir.
         DataFormatError: se faltarem colunas obrigatórias.
     """
-    # TODO (próxima etapa): ler também o credits.csv
-    logger.info("A carregar catálogo (%s)", titles_path)
+    logger.info("A carregar catálogo (%s, %s)", titles_path, credits_path)
     titles, title_stats = load_titles(titles_path)
+    credits, people, credit_stats = load_credits(credits_path, titles)
     catalog = {
         "titles": titles,
-        "stats": {"titles": title_stats},
+        "credits": credits,
+        "people": people,
+        "stats": {"titles": title_stats, "credits": credit_stats},
     }
-    logger.info("Catálogo carregado: %d títulos", len(titles))
+    logger.info("Catálogo carregado: %d títulos, %d pessoas", len(titles), len(people))
     return catalog
